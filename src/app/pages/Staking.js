@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { Box, Button, Container, Link, Stack, Typography } from '@mui/material';
 import DownloadIcon from '@mui/icons-material/Download';
 import OpenInNewIcon from '@mui/icons-material/OpenInNew';
@@ -9,6 +9,70 @@ import { tokens, mono } from 'theme';
 
 const TAWARA_RELEASES = 'https://github.com/adequatelimited/Tawara-wallet/releases/latest';
 const TAWARA_MOBILE_RELEASES = 'https://github.com/adequatelimited/Tawara-mobile/releases/latest';
+const STAKING_API = 'https://api.mochimo.org/stats/staking';
+const STAKING_POOL = 'https://api.mochimo.org/stats/staking/pool'; // the same figures, readable
+const REFRESH_MS = 60 * 1000;
+// whole MCM from an nMCM string (the API's amounts), with thousands separators
+function wholeMcm (nano) {
+  const s = String(nano);
+  return Number(s.length > 9 ? s.slice(0, -9) : '0').toLocaleString('en-US');
+}
+
+// a small nMCM amount (below 2^53) as MCM with the given decimal places
+function mcmFixed (nano, places) {
+  return (Number(nano) / 1e9).toLocaleString('en-US', { minimumFractionDigits: places, maximumFractionDigits: places });
+}
+
+function ago (iso) {
+  const min = Math.round((Date.now() - Date.parse(iso)) / 60000);
+  if (!Number.isFinite(min)) return null;
+  if (min < 1) return 'just now';
+  if (min < 60) return `${min} min ago`;
+  const h = Math.round(min / 60);
+  return `${h} hour${h === 1 ? '' : 's'} ago`;
+}
+
+// The staking totals from the ledger (api.mochimo.org/stats/staking), polled every
+// minute. undefined until the first answer; null if the API could never be read. A
+// later failure keeps the last figures, whose age the page shows.
+function useStakingNow () {
+  const [now, setNow] = useState(undefined);
+  useEffect(() => {
+    let live = true;
+    let ctrl;
+    const load = async () => {
+      ctrl = new AbortController();
+      try {
+        const res = await fetch(STAKING_API, { signal: ctrl.signal });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const d = await res.json();
+        if (!d.ledger || !Array.isArray(d.tiers)) throw new Error('no ledger figures');
+        const tiers = {};
+        d.tiers.forEach(t => { tiers[t.tier] = { stakers: t.stakers, staked: wholeMcm(t.staked.value) }; });
+        const next = {
+          block: d.ledger.block_index,
+          updated: d.ledger.last_updated,
+          stakers: d.ledger.stakers,
+          staked: wholeMcm(d.ledger.staked.value),
+          percent: d.supply ? Number(d.supply.staked_percent).toFixed(1) : null,
+          perBlock: d.emission ? mcmFixed(d.emission.staker_pool_base.value, 2) : null,
+          tiers
+        };
+        if (live) setNow(next);
+      } catch (e) {
+        if (live && e.name !== 'AbortError') setNow(prev => (prev === undefined ? null : prev));
+      }
+    };
+    load();
+    const timer = setInterval(load, REFRESH_MS);
+    return () => {
+      live = false;
+      clearInterval(timer);
+      if (ctrl) ctrl.abort();
+    };
+  }, []);
+  return now;
+}
 
 const tiers = [
   { tier: 0, lock: 'about 45 days', blocks: '65,536', weight: '1x' },
@@ -93,35 +157,90 @@ function Bullets ({ items, numbered = false }) {
   );
 }
 
-function TierTable () {
-  const cell = { py: 1.25, px: 1.5, borderBottom: `1px solid ${tokens.line}`, textAlign: 'left' };
+function TierTable ({ live }) {
+  // with the live columns, a phone drops the block counts (the lock is in "Locked for")
+  const cell = { py: 1.25, px: live ? { xs: 0.75, sm: 1.5 } : 1.5, borderBottom: `1px solid ${tokens.line}`, textAlign: 'left' };
+  const blocksCell = live ? { display: { xs: 'none', sm: 'table-cell' } } : {};
+  const num = { ...cell, fontFamily: mono, textAlign: 'right', whiteSpace: 'nowrap' };
+  const head = ['Tier', 'Locked for', 'Blocks (at least)', 'Stake weight'];
   return (
     <Box sx={{ overflowX: 'auto', my: 2 }}>
       <Box component='table' sx={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.95rem', color: tokens.textDim }}>
         <Box component='thead'>
           <Box component='tr'>
-            {['Tier', 'Locked for', 'Blocks (at least)', 'Stake weight'].map(h => (
-              <Box component='th' key={h} sx={{ ...cell, color: tokens.text, fontWeight: 600 }}>{h}</Box>
+            {head.map(h => (
+              <Box component='th' key={h} sx={{ ...cell, ...(h === head[2] ? blocksCell : {}), color: tokens.text, fontWeight: 600 }}>{h}</Box>
+            ))}
+            {live && ['Stakers', 'Staked MCM'].map(h => (
+              <Box component='th' key={h} sx={{ ...cell, textAlign: 'right', color: tokens.text, fontWeight: 600 }}>{h}</Box>
             ))}
           </Box>
         </Box>
         <Box component='tbody'>
-          {tiers.map(t => (
-            <Box component='tr' key={t.tier}>
-              <Box component='td' sx={{ ...cell, fontFamily: mono }}>{t.tier}</Box>
-              <Box component='td' sx={cell}>{t.lock}</Box>
-              <Box component='td' sx={{ ...cell, fontFamily: mono }}>{t.blocks}</Box>
-              <Box component='td' sx={{ ...cell, fontFamily: mono, color: tokens.text }}>{t.weight}</Box>
-            </Box>
-          ))}
+          {tiers.map(t => {
+            const l = live && live[t.tier];
+            return (
+              <Box component='tr' key={t.tier}>
+                <Box component='td' sx={{ ...cell, fontFamily: mono }}>{t.tier}</Box>
+                <Box component='td' sx={cell}>{t.lock}</Box>
+                <Box component='td' sx={{ ...cell, ...blocksCell, fontFamily: mono }}>{t.blocks}</Box>
+                <Box component='td' sx={{ ...cell, fontFamily: mono, color: tokens.text }}>{t.weight}</Box>
+                {live && <Box component='td' sx={num}>{l ? l.stakers.toLocaleString('en-US') : '-'}</Box>}
+                {live && <Box component='td' sx={{ ...num, color: tokens.text }}>{l ? l.staked : '-'}</Box>}
+              </Box>
+            );
+          })}
         </Box>
       </Box>
     </Box>
   );
 }
 
+function Stat ({ label, value }) {
+  return (
+    <Box sx={{ p: 2, border: `1px solid ${tokens.line}`, borderRadius: '12px', minWidth: 0 }}>
+      <Typography
+        component='p'
+        sx={{ fontFamily: mono, fontSize: '0.625rem', letterSpacing: '0.14em', textTransform: 'uppercase', color: tokens.textFaint, lineHeight: 1.4 }}
+      >{label}
+      </Typography>
+      <Typography
+        component='p'
+        sx={{ fontFamily: mono, fontSize: { xs: '1.15rem', md: '1.35rem' }, color: tokens.text, lineHeight: 1.3, mt: 0.75, overflowWrap: 'anywhere' }}
+      >{value}
+      </Typography>
+    </Box>
+  );
+}
+
+function StakingNow ({ now }) {
+  if (now === undefined) {
+    return <Body sx={{ mb: 0 }}>Loading the live figures.</Body>;
+  }
+  if (!now) {
+    return <Body sx={{ mb: 0 }}>The live figures cannot be loaded right now.</Body>;
+  }
+  const when = ago(now.updated);
+  return (
+    <>
+      <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'repeat(2, minmax(0, 1fr))', md: 'repeat(4, minmax(0, 1fr))' }, gap: 1.5, mb: 1.5 }}>
+        <Stat label='Stakers' value={now.stakers.toLocaleString('en-US')} />
+        <Stat label='MCM staked' value={now.staked} />
+        {now.percent && <Stat label='Of all MCM' value={`${now.percent}%`} />}
+        {now.perBlock && <Stat label='To stakers per block' value={`${now.perBlock} MCM`} />}
+      </Box>
+      <Typography sx={{ color: tokens.textFaint, fontSize: '0.875rem' }}>
+        From the ledger at block {now.block.toLocaleString('en-US')}{when ? `, ${when}` : ''}.
+        The figures by tier are in the table below.{' '}
+        <Link href={STAKING_POOL} target='_blank' rel='noopener noreferrer'>Raw data</Link>
+      </Typography>
+    </>
+  );
+}
+
 export default function Staking () {
   useEffect(() => scrollToTopNow(), []);
+  const now = useStakingNow();
 
   return (
     <Container maxWidth='lg' sx={{ pb: { xs: 4, md: 8 } }}>
@@ -144,6 +263,10 @@ export default function Staking () {
             >Tawara for Android
             </Button>
           </Stack>
+
+          <Block title='Staking right now'>
+            <StakingNow now={now} />
+          </Block>
 
           <Block title='How staking works'>
             <Body>
@@ -183,7 +306,7 @@ export default function Staking () {
               so it may run up to 255 blocks longer. Times assume about one block
               a minute.
             </Body>
-            <TierTable />
+            <TierTable live={now && now.tiers} />
             <Body sx={{ mb: 0 }}>
               When the lock ends, your stake keeps earning at the same tier until
               you unstake or claim.
