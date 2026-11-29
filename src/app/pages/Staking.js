@@ -10,6 +10,7 @@ import { tokens, mono } from 'theme';
 const TAWARA_RELEASES = 'https://github.com/adequatelimited/Tawara-wallet/releases/latest';
 const TAWARA_MOBILE_RELEASES = 'https://github.com/adequatelimited/Tawara-mobile/releases/latest';
 const STAKING_API = 'https://api.mochimo.org/stats/staking';
+const STAKING_POOL = 'https://api.mochimo.org/stats/staking/pool'; // the same figures, readable
 const REFRESH_MS = 60 * 1000;
 // whole MCM from an nMCM string (the API's amounts), with thousands separators
 function wholeMcm (nano) {
@@ -231,7 +232,7 @@ function StakingNow ({ now }) {
       <Typography sx={{ color: tokens.textFaint, fontSize: '0.875rem' }}>
         From the ledger at block {now.block.toLocaleString('en-US')}{when ? `, ${when}` : ''}.
         The figures by tier are in the table below.{' '}
-        <Link href={STAKING_API} target='_blank' rel='noopener noreferrer'>Raw data</Link>
+        <Link href={STAKING_POOL} target='_blank' rel='noopener noreferrer'>Raw data</Link>
       </Typography>
     </>
   );
